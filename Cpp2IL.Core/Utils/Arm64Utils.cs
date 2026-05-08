@@ -130,15 +130,51 @@ public static class Arm64Utils
             }
         }
 
-        //Unmanaged function, look for first b or bl
+        //Unmanaged function, walk forward 4 bytes at a time looking for an end-of-function instruction.
+        //
+        //Three things to know about the previous version of this loop, all of which combined to make
+        //it the dominant cause of multi-hour Cpp2IL hangs on Apple Silicon Mach-O binaries:
+        //
+        //  1. The terminator predicate only matched the *exact* mnemonic `b` (unconditional branch /
+        //     tail call) or `.byte` (skip-data sentinel). arm64 functions on Apple Clang almost always
+        //     end with `ret`, never `b`. The comment said "look for first b or bl" but `bl`, `br`,
+        //     `blr`, `ret`, `eret` were all absent from the predicate.
+        //  2. With `EnableSkipDataMode = true` the disassembler decodes essentially any 4-byte sequence
+        //     as some valid arm64 instruction (the ISA is dense; valid encodings cover a huge fraction
+        //     of the 4-byte space), so `.byte` is rarely emitted either.
+        //  3. `count == -1` is the documented default, disabling the secondary upper bound. The loop
+        //     additionally re-evaluated `ret.Any(...)` every iteration — making the cost of each step
+        //     O(n) over the growing list, the loop overall O(n²).
+        //
+        //In combination, on Mach-O the loop walked past the actual function end, into adjacent code
+        //and rodata, never finding a terminator, and the player sat in capstone for hours.
+        //
+        //Fix: add `ret`, `eret`, `brk` to the terminator set; drop the LINQ Any() in favour of a bool
+        //flag updated as we go; keep a hard upper bound (FALLBACK_MAX_INSTRUCTIONS = 1024) so we fail
+        //fast in pathological cases instead of running forever.
+        const int FALLBACK_MAX_INSTRUCTIONS = 1024;
+
         var pos = (int)LibCpp2IlMain.Binary!.MapVirtualAddressToRaw(virtAddress);
         var allBytes = LibCpp2IlMain.Binary.GetRawBinaryContent();
         List<Arm64Instruction> ret = [];
+        var foundTerminator = false;
 
-        while (!ret.Any(i => i.Mnemonic is "b" or ".byte") && (count == -1 || ret.Count < count))
+        while (!foundTerminator
+               && (count == -1 || ret.Count < count)
+               && ret.Count < FALLBACK_MAX_INSTRUCTIONS
+               && pos + 4 <= allBytes.Length)
         {
             //All arm64 instructions are 4 bytes
-            ret.AddRange(_arm64Disassembler!.Iterate(allBytes.SubArray(pos..(pos + 4)), (long)virtAddress));
+            var added = _arm64Disassembler!.Iterate(allBytes.SubArray(pos..(pos + 4)), (long)virtAddress).ToList();
+            ret.AddRange(added);
+            foreach (var ins in added)
+            {
+                if (ins.Mnemonic is "b" or "ret" or "eret" or "brk" or ".byte")
+                {
+                    foundTerminator = true;
+                    break;
+                }
+            }
             virtAddress += 4;
             pos += 4;
         }

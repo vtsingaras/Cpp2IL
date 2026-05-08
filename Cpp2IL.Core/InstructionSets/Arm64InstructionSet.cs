@@ -19,13 +19,23 @@ public class Arm64InstructionSet : Cpp2IlInstructionSet
         //Avoid use of capstone where possible
         if (true || context is not ConcreteGenericMethodAnalysisContext)
         {
-            //Managed method or attr gen => grab raw byte range between a and b
-            var startOfNextFunction = (int)MiscUtils.GetAddressOfNextFunctionStart(context.UnderlyingPointer) - 1;
-            var ptrAsInt = (int)context.UnderlyingPointer;
-            var count = startOfNextFunction - ptrAsInt;
-
-            if (startOfNextFunction > 0)
-                return LibCpp2IlMain.Binary!.GetRawBinaryContent().AsMemory(ptrAsInt, count);
+            //Managed method or attr gen => grab raw byte range between method start and next method start.
+            //Convert virtual addresses to file offsets first; on 64-bit binaries (Apple Silicon Mach-O at
+            //0x100000000+, Linux/Windows arm64 PIE binaries) virtual addresses don't fit in `int`. Casting
+            //a 64-bit virtual address to `int` truncates the high word and produces nonsense indices,
+            //which on Apple Silicon caused practically every method to fall through to the unbounded
+            //capstone fallback below.
+            var startOfNextFunctionVa = MiscUtils.GetAddressOfNextFunctionStart(context.UnderlyingPointer);
+            if (startOfNextFunctionVa > 0)
+            {
+                var rawStart = LibCpp2IlMain.Binary!.MapVirtualAddressToRaw(context.UnderlyingPointer);
+                var rawEnd = LibCpp2IlMain.Binary.MapVirtualAddressToRaw(startOfNextFunctionVa);
+                if (rawEnd > rawStart && rawStart >= 0 && rawEnd <= LibCpp2IlMain.Binary.RawLength)
+                {
+                    var count = checked((int)(rawEnd - rawStart));
+                    return LibCpp2IlMain.Binary.GetRawBinaryContent().AsMemory(checked((int)rawStart), count);
+                }
+            }
         }
 
         var instructions = Arm64Utils.GetArm64MethodBodyAtVirtualAddress(context.UnderlyingPointer);

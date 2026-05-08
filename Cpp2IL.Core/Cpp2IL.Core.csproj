@@ -19,6 +19,7 @@
         <TargetFrameworks>net9.0;net8.0;net7.0;net6.0;netstandard2.0</TargetFrameworks>
         <Title>Cpp2IL.Core</Title>
         <VersionPrefix>2022.1.0</VersionPrefix>
+        <VersionSuffix>applesilicon-arm64-fix.2</VersionSuffix>
 
         <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
         <PolySharpIncludeRuntimeSupportedAttributes>true</PolySharpIncludeRuntimeSupportedAttributes>
